@@ -1,11 +1,7 @@
 
-
-from matplotlib.colors import ListedColormap
-import matplotlib.pyplot as plt
-from IPython.display import clear_output, display
-from helpers import print_color_table
 import time
 import json
+import copy
 
 
 class Cell:
@@ -53,28 +49,7 @@ class Board:
                 # except:
                 #     print(i, j, self.grid[i][j].group)
         
-        cmap_base = plt.get_cmap('gist_rainbow')
-        n_color = cmap_base.N
-        # Generate color indices for each value from 1 to N
-        color_indices = [(n_color / self.num_groups) * v for v in range(1, self.num_groups + 1)]
-        colors = [cmap_base(int(idx) % n_color) for idx in color_indices]
-        self.custom_cmap = ListedColormap(colors)
-
-        self.init_draw()
-        
         return
-   
-    
-    def init_draw(self):
-        
-        fig, ax = plt.subplots()
-        plt.close(fig)
-        ax.pcolor(self.group_map, cmap=self.custom_cmap, edgecolors='k', linewidths=1)
-        ax.set_axis_off()
-        ax.invert_yaxis()
-        ax.set_aspect('equal')
-        self.ax = ax        
-        return 
     
     def check(self):
         return self.occupied_group_num != self.num_groups
@@ -201,20 +176,6 @@ class Board:
                     next_moves.append(c.pos)
         return next_moves
 
-    def draw(self, cell_output=True):
-        self.init_draw()
-        for i in range(self.shape[0]):
-            for j in range(self.shape[1]):
-                if self.grid[i][j].value == 6:                    
-                    self.ax.plot(j + 0.5, i + 0.5, marker='o', markersize=12, markeredgecolor='black', markerfacecolor='yellow')
-                elif self.grid[i][j].value > 0 and self.grid[i][j].value < 6:
-                    self.ax.plot(j + 0.5, i + 0.5, marker='x', markersize=12, markeredgecolor='black', markerfacecolor='black')
-        # plt.clf()
-        if cell_output:
-            clear_output(wait=True)       
-            display(self.ax.figure)
-        return self.ax
-    
     def check_occupied_group(self):        
         for i, g in enumerate(self.groups):
             if len(g) == 0 and (i not in self.placed_groups):
@@ -233,18 +194,24 @@ class Board:
         
 
 class Game:
-    def __init__(self, board):
+    def __init__(self, board, verbose=True, draw_callback=None):
         self.board = board
+        self.verbose = verbose
+        self.draw_callback = draw_callback
         self.steps = 0
+        self.backtracks = 0
         self.time_start = 0
         
     
     def place(self, pos_in):
+        from helpers import print_color_table
+
         pos = (pos_in[1] - 1, pos_in[0] - 1)
         if self.board.grid[pos[0]][pos[1]].value == 0:
             self.board.place(pos_in)
-            self.board.draw()
-            display(print_color_table(self.board.dump(), self.board.group_map))
+            if self.draw_callback:
+                self.draw_callback(self.board)
+            print_color_table(self.board.dump(), self.board.group_map)
             # print(f'place on {pos_in}')
             # print(f'number of groups occupied: {self.board.occupied_group_num} / {self.board.num_groups}')
             # for g in self.board.groups:
@@ -253,8 +220,9 @@ class Game:
             #     print('you won!') 
         else:
             self.board.remove(pos_in)
-            self.board.draw()
-            display(print_color_table(self.board.dump(), self.board.group_map))
+            if self.draw_callback:
+                self.draw_callback(self.board)
+            print_color_table(self.board.dump(), self.board.group_map)
             # print(f'remove on {pos_in}')
             # print(f'number of groups occupied: {self.board.occupied_group_num} / {self.board.num_groups}')
             # for g in self.board.groups:
@@ -268,17 +236,19 @@ class Game:
         if not node:
             self.time_start=time.time()
             next_moves = self.board.get_next_moves()
-            for m in next_moves:                
+            for m in next_moves:
                 result = self.play(Node(self.board, m), max_step)
                 if result:
                     return result
+                self.backtracks += 1
                 self.board.undo_last()
         else:            
             # timestr = time.strftime("%Y%m%d-%H-%M-%S")
             node.board.place(node.move)
             # node.board.dump(f'.\\dump\\steps_{self.steps}_dump.json')
             next_moves = node.board.get_next_moves()
-            print(f'step {self.steps}: place at {node.move}, next move number: {len(next_moves)}')
+            if self.verbose:
+                print(f'step {self.steps}: place at {node.move}, next move number: {len(next_moves)}')
             if len(next_moves) > 0 and (not self.board.check_occupied_group()):
                 for m in next_moves:
                     result = None
@@ -287,36 +257,82 @@ class Game:
                     result = self.play(next_node, max_step)
                     if result:
                         return result
+                    self.backtracks += 1
                     node.board.undo_last()
             else:
                 if self.board.check_occupied_group():
-                    print('game stuck, reverting the board (a group was occupied before placement)')
+                    if self.verbose:
+                        print('game stuck, reverting the board (a group was occupied before placement)')
                     return
                 
                 if node.board.check():
-                    print('game stuck, reverting the board (no available moves)')
+                    if self.verbose:
+                        print('game stuck, reverting the board (no available moves)')
                     # node.board.undo_last()
                     # node.board.dump(f'.\\dump\\steps_{self.steps}_dump_stuck.json')
                     # node.board.dump(f'.\\dump\\after_dump_{timestr}.json')
                     return
                 else:
-                    print(f'game finished after {self.steps} steps')
-                    time_passed=round(time.time() - self.time_start, 8)
-                    print(f'Time elapsed: {time_passed} secs')
+                    if self.verbose:
+                        print(f'game finished after {self.steps} steps')
+                        time_passed=round(time.time() - self.time_start, 8)
+                        print(f'Time elapsed: {time_passed} secs')
                     return node.board.placed_cells
 
         pass    
-    
-    
+
+
+def validate_regions(regions):
+    if not isinstance(regions, list) or len(regions) == 0:
+        raise ValueError('regions must be a non-empty 2D list')
+    size = len(regions)
+    for row in regions:
+        if not isinstance(row, list) or len(row) != size:
+            raise ValueError('regions must be a square 2D list')
+        for value in row:
+            if not isinstance(value, int) or value < 0:
+                raise ValueError('region ids must be non-negative integers')
+
+
+def solve_regions(regions):
+    """Solve a region matrix and return queen cells as row/col/step dicts."""
+    return solve_regions_with_stats(regions)['solution']
+
+
+def solve_regions_with_stats(regions):
+    """Solve a region matrix and include search diagnostics."""
+    validate_regions(regions)
+    board = Board(copy.deepcopy(regions))
+    game = Game(board, verbose=False)
+    time_start = time.process_time()
+    result = game.play()
+    cpu_seconds = time.process_time() - time_start
+    solution = []
+    if result:
+        solution = [
+        {'row': cell.pos[1] - 1, 'col': cell.pos[0] - 1, 'step': index + 1}
+        for index, cell in enumerate(result)
+        ]
+    return {
+        'solution': solution,
+        'stats': {
+            'cpu_seconds': cpu_seconds,
+            'steps': game.steps,
+            'backtracks': game.backtracks,
+            'solved': bool(solution),
+        },
+    }
 
 if __name__=='__main__':
     import json
+    from pathlib import Path
     
-    with open('test_board.json', 'r') as f:
+    with (Path(__file__).resolve().parent / 'games' / 'test_board.json').open() as f:
         loaded_board = json.load(f)
     board = Board(loaded_board)
     
-    from helpers import print_color_table
+    from helpers import draw_board, print_color_table
+    draw_board(board)
     print_color_table(board.dump(), board.group_map) 
     
     
